@@ -1,71 +1,65 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-set -e
+variant=${1:-${VARIANT:-}}
+deployment=${2:-${DEPLOYMENT_NAME:-}}
+namespace=${3:-${NAMESPACE:-default}}
 
-variant=${1:-${VARIANT}}
-deployment=${2:-${DEPLOYMENT_NAME}}
-namespace=${3:-${NAMESPACE}}
+if [[ ! $variant =~ ^v[1-4]$ || -z $deployment ]]; then
+  printf 'Usage: %s <v1|v2|v3|v4> <deployment> [namespace]\n' "$0" >&2
+  exit 2
+fi
 
-[[ -z $namespace ]] && namespace="default"
+postman="$variant/postman"
+selector="app.kubernetes.io/name=$deployment"
+deployment_replicas=$(kubectl -n "$namespace" get deployment "$deployment" -o jsonpath='{.spec.replicas}')
+if [[ $deployment_replicas -lt 1 ]]; then
+  printf 'Deployment %s must be running before the test\n' "$deployment" >&2
+  exit 1
+fi
 
-path=$(dirname "$0")
+environment=$(mktemp)
+needs_restore=false
+cleanup() {
+  local status=$?
+  trap - EXIT
+  if [[ $needs_restore == true ]]; then
+    kubectl -n "$namespace" scale deployment "$deployment" --replicas="$deployment_replicas" ||
+      printf 'Failed to restore Deployment %s\n' "$deployment" >&2
+  fi
+  rm -f -- "$environment"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+cp "$postman/environment.json" "$environment"
 
-timed() {
-  end=$(date +%s)
-  dt=$(($end - $1))
-  dd=$(($dt / 86400))
-  dt2=$(($dt - 86400 * $dd))
-  dh=$(($dt2 / 3600))
-  dt3=$(($dt2 - 3600 * $dh))
-  dm=$(($dt3 / 60))
-  ds=$(($dt3 - 60 * $dm))
+url_args=()
+if [[ -n ${BASE_URL:-} ]]; then
+  url_args=(--env-var "baseUrl=${BASE_URL%/}")
+fi
 
-  LC_NUMERIC=C printf "\nTotal runtime: %02d min %02d seconds\n" "$dm" "$ds"
+run_folder() {
+  newman run "$postman/collection.json" \
+    --folder "$1" --delay-request 100 --timeout-request 20000 --bail \
+    --environment "$environment" --export-environment "$environment" \
+    "${url_args[@]}"
 }
 
-success() {
-  newman run \
-    --delay-request=100 \
-    --folder=success \
-    --export-environment "$variant"/postman/environment.json \
-    --environment "$variant"/postman/environment.json \
-    "$variant"/postman/collection.json
-}
+run_folder success
 
-step() {
-  local step=$1
-  [[ $((step % 2)) -eq 0 ]] && replicas=1 || replicas=0
-
-  printf "=== Step %d: scale %s to %s ===\n" "$step" "$deployment" "$replicas"
-
-  kubectl scale deployment "$deployment" -n "$namespace" --replicas "$replicas" 
-
-  newman run \
-    --delay-request=100 \
-    --folder=step"$step" \
-    --export-environment "$variant"/postman/environment.json \
-    --environment "$variant"/postman/environment.json \
-    "$variant"/postman/collection.json
-
-  printf "=== Step %d completed ===\n" "$step"
-}
-
-start=$(date +%s)
-trap 'timed $start' EXIT
-
-printf "=== Start test scenario ===\n"
-
-# success execute
-success
-
-# stop service
-step 1
-
-# start service
-step 2
-
-# stop service
-step 3
-
-# start service
-step 4
+for step in 1 2 3 4; do
+  if (( step % 2 == 1 )); then
+    printf '=== Step %d: stop %s ===\n' "$step" "$deployment"
+    needs_restore=true
+    kubectl -n "$namespace" scale deployment "$deployment" --replicas=0
+    kubectl -n "$namespace" wait --for=delete pod --selector "$selector" --timeout=120s
+  else
+    printf '=== Step %d: start %s ===\n' "$step" "$deployment"
+    kubectl -n "$namespace" scale deployment "$deployment" --replicas="$deployment_replicas"
+    kubectl -n "$namespace" rollout status "deployment/$deployment" --timeout=120s
+    needs_restore=false
+  fi
+  run_folder "step$step"
+done

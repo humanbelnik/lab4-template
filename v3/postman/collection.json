@@ -1200,6 +1200,7 @@
 											"",
 											"    pm.environment.set(\"dateFrom\", request.dateFrom)",
 											"    pm.environment.set(\"dateTo\", request.dateTo)",
+											"    pm.environment.set(\"paymentUid\", response.payment.paymentUid)",
 											"    pm.environment.set(\"rentalUid\", response.rentalUid)",
 											"})"
 										],
@@ -1414,7 +1415,7 @@
 											"    pm.expect(response.car.model).to.be.eq(\"GLA 250\")",
 											"    pm.expect(response.car.registrationNumber).to.be.eq(\"ЛО777Х799\")",
 											"",
-											"    pm.expect(response.payment).to.be.empty",
+											"    pm.expect(response.payment).to.deep.eq({paymentUid: pm.environment.get(\"paymentUid\")})",
 											"})"
 										],
 										"type": "text/javascript"

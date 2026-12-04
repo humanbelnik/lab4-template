@@ -1,35 +1,123 @@
 name: GitHub Classroom Workflow
+
 on:
   push:
-    branches:
-      - master
+    branches: [master]
   pull_request:
-    branches:
-      - master
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
   build:
-    name: Autograding
+    name: Build and test Go services
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
         with:
-          fetch-depth: 0
+          go-version-file: gateway/go.mod
+          cache-dependency-path: |
+            cars/go.sum
+            rental/go.sum
+            payment/go.sum
 
-      - uses: docker/setup-buildx-action@v2
+      - name: Compile and run unit tests
+        shell: bash
+        run: |
+          for service in cars rental payment gateway; do
+            (
+              cd "$service"
+              go build -o "$RUNNER_TEMP/$service" "./cmd/$service"
+              go test ./...
+            )
+          done
 
-      # TODO build and run unit tests
+  deploy:
+    name: Publish, deploy and test v3
+    if: github.ref == 'refs/heads/master'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    concurrency:
+      group: lab4-cloudru-test
+      cancel-in-progress: false
+    env:
+      VARIANT: v3
+      NAMESPACE: test
+      BASE_URL: ${{ vars.BASE_URL }}
+      IMAGE_PREFIX: ${{ vars.DOCKERHUB_USERNAME }}/lab4
+      IMAGE_TAG: ${{ github.sha }}
 
-      - name: Build images
-        timeout-minutes: 10
-        run: docker compose build --push
+    steps:
+      - uses: actions/checkout@v6
 
-      # TODO deploy to k8s with liveness and readyness probes
+      - name: Configure Kubernetes access
+        env:
+          KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+        shell: bash
+        run: |
+          : "${KUBE_CONFIG:?Configure the KUBE_CONFIG Actions secret}"
+          : "${DOCKERHUB_USERNAME:?Configure the DOCKERHUB_USERNAME Actions variable}"
+          : "${BASE_URL:?Configure the BASE_URL Actions variable}"
+          umask 077
+          printf '%s\n' "$KUBE_CONFIG" > "$RUNNER_TEMP/kubeconfig"
+          printf 'KUBECONFIG=%s\n' "$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
 
-      - name: Wait before services are ready
-        run: kubectl wait -n test -l app.kubernetes.io/name=gateway pod --for=condition=Ready --timeout 3m
-      
-      # TODO setup parameters in classroom/autograding.json
-      
-      - name: Autograding
-        uses: education/autograding@v1
-        continue-on-error: true
+      - uses: azure/setup-kubectl@v4
+        with:
+          version: v1.35.1
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.19.5
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push images
+        run: docker compose build --push cars rental payment gateway
+
+      - name: Install or upgrade all services
+        shell: bash
+        run: |
+          for service in cars rental payment gateway; do
+            helm upgrade --install "$service" charts/service \
+              --namespace "$NAMESPACE" \
+              --values "deploy/values/$service.yaml" \
+              --set-string "image.repository=${IMAGE_PREFIX}-$service" \
+              --set-string "image.tag=$IMAGE_TAG" \
+              --atomic --timeout 3m
+          done
+
+      - name: Wait for Gateway through Ingress
+        run: curl --fail --silent --show-error --retry 20 --retry-all-errors --retry-delay 3 --max-time 5 "${BASE_URL%/}/manage/health"
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+
+      - name: Install Newman
+        run: npm install --global newman@6.2.2
+
+      - name: Run v3 autograding
+        shell: bash
+        run: |
+          config=.github/classroom/autograding.json
+          command=$(jq -er '.tests[0].run' "$config")
+          minutes=$(jq -er '.tests[0].timeout' "$config")
+          points=$(jq -er '.tests[0].points' "$config")
+          if timeout --foreground "${minutes}m" bash -c "$command"; then
+            printf '### Автопроверка %s\n\nСценарий пройден. Баллы %s/%s.\n' "$VARIANT" "$points" "$points" >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf '### Автопроверка %s\n\nСценарий завершился с ошибкой. Баллы 0/%s.\n' "$VARIANT" "$points" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
