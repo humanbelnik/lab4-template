@@ -61,3 +61,10 @@ Kubernetes Cluster, т.е. готовый кластер k8s, предостав
 ### Варианты заданий
 
 Распределение вариантов заданий аналогично [ЛР #2](https://github.com/bmstu-rsoi/lab2-template).
+
+### Выполнение варианта v3
+
+- [Как создать кластер и два рабочих узла в веб-консоли Yandex Cloud](deploy/yandex-cloud/cluster-console.md)
+- [Развёртывание в Yandex Cloud со стартовым грантом и проверкой в GitHub Actions](deploy/yandex-cloud.md)
+- [Инструкция по развёртыванию на Cloud.ru](deploy/cloudru.md)
+- [Краткий отчёт для защиты](report.md)

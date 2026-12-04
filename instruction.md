@@ -862,8 +862,10 @@ helm --kubeconfig .lab4/ci-kubeconfig.json list --namespace "$NAMESPACE"
 ```bash
 gh variable set DOCKERHUB_USERNAME --repo "$GITHUB_REPO" --body humanbelnik1
 gh variable set BASE_URL --repo "$GITHUB_REPO" --body "$BASE_URL"
-gh variable set KUBECTL_VERSION --repo "$GITHUB_REPO" --body "$KUBECTL_VERSION"
+gh variable set KUBECTL_VERSION --body v1.35.1
 ```
+
+Для твоего кластера уже проверена версия Kubernetes `v1.35.1`, поэтому для CI здесь явно указана та же версия kubectl. Последняя команда выполняется из корня учебного репозитория: без `--repo` GitHub CLI определяет репозиторий по текущему checkout. Посмотреть версии локального клиента и API кластера можно командой `kubectl version`; `Client Version` — локальный kubectl, `Server Version` — Kubernetes в облаке. Значение `KUBECTL_VERSION` задаёт клиент, который установится в GitHub Actions.
 
 В интерфейсе GitHub это **Settings → Secrets and variables → Actions → Variables**. Существующий workflow читает `DOCKERHUB_USERNAME` и `BASE_URL` именно из `vars`, не из `secrets`. `KUBECTL_VERSION` будет подключён в следующем пункте.
 

@@ -43,7 +43,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     concurrency:
-      group: lab4-cloudru-test
+      group: lab4-yandex-test
       cancel-in-progress: false
     env:
       VARIANT: v3
@@ -70,7 +70,7 @@ jobs:
 
       - uses: azure/setup-kubectl@v4
         with:
-          version: v1.35.1
+          version: ${{ vars.KUBECTL_VERSION }}
 
       - uses: azure/setup-helm@v4
         with:
@@ -95,7 +95,7 @@ jobs:
               --values "deploy/values/$service.yaml" \
               --set-string "image.repository=${IMAGE_PREFIX}-$service" \
               --set-string "image.tag=$IMAGE_TAG" \
-              --atomic --timeout 3m
+              --atomic --timeout 5m
           done
 
       - name: Wait for Gateway through Ingress

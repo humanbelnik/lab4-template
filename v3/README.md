@@ -40,8 +40,9 @@
 
 ### Данные для тестов
 
-В тестовом сценарии выключается _Payment Service_, необходимо в переменную `serviceName` в
-в [[classroom.yml](../.github/workflows/classroom.yml)] прописать его название в Heroku.
+В тестовом сценарии выключается _Payment Service_. Имя Deployment в Kubernetes — `payment`, namespace — `test`.
+Параметры вызова сценария заданы в [autograding.json](../.github/classroom/autograding.json), запуск выполняется в
+[GitHub Actions](../.github/workflows/classroom.yml).
 
 Создать данные для тестов:
 
