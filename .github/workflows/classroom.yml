@@ -47,7 +47,7 @@ jobs:
       cancel-in-progress: false
     env:
       VARIANT: v3
-      NAMESPACE: test
+      NAMESPACE: lab4
       BASE_URL: ${{ vars.BASE_URL }}
       IMAGE_PREFIX: ${{ vars.DOCKERHUB_USERNAME }}/lab4
       IMAGE_TAG: ${{ github.sha }}

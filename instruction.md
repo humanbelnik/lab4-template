@@ -2,7 +2,9 @@
 
 Инструкция начинается с твоего текущего состояния: Managed Kubernetes и один рабочий узел уже созданы, приложение ещё не развёрнуто. Основа — требования корневого `README.md` и фактические исходники, манифесты и workflow в этом репозитории. Другие инструкции проекта для составления этого документа не использовались.
 
-В репозитории реализован **вариант v3 — прокат автомобилей**: `gateway`, `cars`, `rental`, `payment`. Ниже везде используются именно этот вариант, namespace `test` и ветка `master`, на которую сейчас настроен workflow. Если тебе назначен другой вариант, сначала нужен соответствующий код ЛР № 2 и его тесты: простой замены `v3` недостаточно.
+В репозитории реализован **вариант v3 — прокат автомобилей**: `gateway`, `cars`, `rental`, `payment`. Ниже везде используются именно этот вариант, namespace `lab4` и ветка `master`, на которую сейчас настроен workflow. Если тебе назначен другой вариант, сначала нужен соответствующий код ЛР № 2 и его тесты: простой замены `v3` недостаточно.
+
+Namespace приложения и доступа CI — **`lab4`**, namespace Ingress Controller — **`ingress-system`**. В workflow, autograding, RBAC и локальных командах для приложения должен быть указан `lab4`.
 
 Команды рассчитаны на **Ubuntu 24.04 и Bash** на твоём компьютере. На worker-ноду по SSH заходить не нужно: Docker, Go, Helm, kubectl и остальные инструменты устанавливаются локально, а Kubernetes запускает контейнеры на узле сам. Если работаешь в Windows, можно установить Ubuntu через `wsl --install -d Ubuntu-24.04` в PowerShell администратора, перезагрузиться и выполнять дальнейшие команды в Ubuntu. При использовании Docker Desktop с интеграцией WSL пропусти установку второго Docker Engine.
 
@@ -205,7 +207,7 @@ cat > .lab4.env <<'EOF'
 export YC_FOLDER_ID='YOUR_YANDEX_FOLDER_ID'
 export YC_CLUSTER_ID='YOUR_KUBERNETES_CLUSTER_ID'
 export GITHUB_REPO='YOUR_GITHUB_OWNER/YOUR_REPOSITORY'
-export NAMESPACE='test'
+export NAMESPACE='lab4'
 export VARIANT='v3'
 EOF
 
@@ -338,13 +340,13 @@ kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -
 kubectl get namespace "$NAMESPACE"
 ```
 
-Здесь и дальше используется `test`. Существующие тесты и workflow тоже настроены на него.
+Здесь и дальше используется `lab4`. Существующие тесты и workflow тоже настроены на него.
 
 ### 5.2. Пароли
 
 Kubernetes Secret — объект кластера для хранения конфиденциальных значений. Здесь нужны четыре Secret с ключом `password`: `postgres-admin` для администратора PostgreSQL и `cars-db`, `rental-db`, `payment-db` для отдельных сервисов. Манифесты читают из них пароли при запуске контейнеров.
 
-В этом разделе namespace уже подставлен: `test`. Каждая команда записана отдельно, без переменных окружения и цикла. `openssl rand -hex 24` генерирует случайный пароль из 48 шестнадцатеричных символов, а `tr` удаляет завершающий перевод строки. Пароль сохраняется в локальном файле и загружается в Secret. `--from-file=password=...` означает, что содержимое файла попадёт в ключ `password`.
+В этом разделе namespace уже подставлен: `lab4`. Каждая команда записана отдельно, без переменных окружения и цикла. `openssl rand -hex 24` генерирует случайный пароль из 48 шестнадцатеричных символов, а `tr` удаляет завершающий перевод строки. Пароль сохраняется в локальном файле и загружается в Secret. `--from-file=password=...` означает, что содержимое файла попадёт в ключ `password`.
 
 Выполни весь блок после подключения к кластеру:
 
@@ -357,32 +359,32 @@ chmod 700 .lab4
   set -o pipefail
   umask 077
 
-  if ! kubectl -n test get secret postgres-admin >/dev/null 2>&1; then
+  if ! kubectl -n lab4 get secret postgres-admin >/dev/null 2>&1; then
     openssl rand -hex 24 | tr -d '\n' > .lab4/postgres-admin.password
-    kubectl -n test create secret generic postgres-admin \
+    kubectl -n lab4 create secret generic postgres-admin \
       --from-file=password=.lab4/postgres-admin.password
   fi
 
-  if ! kubectl -n test get secret cars-db >/dev/null 2>&1; then
+  if ! kubectl -n lab4 get secret cars-db >/dev/null 2>&1; then
     openssl rand -hex 24 | tr -d '\n' > .lab4/cars-db.password
-    kubectl -n test create secret generic cars-db \
+    kubectl -n lab4 create secret generic cars-db \
       --from-file=password=.lab4/cars-db.password
   fi
 
-  if ! kubectl -n test get secret rental-db >/dev/null 2>&1; then
+  if ! kubectl -n lab4 get secret rental-db >/dev/null 2>&1; then
     openssl rand -hex 24 | tr -d '\n' > .lab4/rental-db.password
-    kubectl -n test create secret generic rental-db \
+    kubectl -n lab4 create secret generic rental-db \
       --from-file=password=.lab4/rental-db.password
   fi
 
-  if ! kubectl -n test get secret payment-db >/dev/null 2>&1; then
+  if ! kubectl -n lab4 get secret payment-db >/dev/null 2>&1; then
     openssl rand -hex 24 | tr -d '\n' > .lab4/payment-db.password
-    kubectl -n test create secret generic payment-db \
+    kubectl -n lab4 create secret generic payment-db \
       --from-file=password=.lab4/payment-db.password
   fi
 )
 
-kubectl -n test get secret postgres-admin cars-db rental-db payment-db
+kubectl -n lab4 get secret postgres-admin cars-db rental-db payment-db
 ```
 
 Условия `if ! ...; then ... fi` создают только отсутствующие Secret. Если ты уже успешно выполнил прежний блок, секреты будут пропущены. `umask 077` ограничивает доступ к новым файлам их владельцем; `set -e` и `set -o pipefail` останавливают этот блок при ошибке. Скобки ограничивают действие этих настроек блоком команд.
@@ -662,7 +664,7 @@ helm lint charts/service --values deploy/values/gateway.yaml
 
 ```bash
 helm template gateway charts/service \
-  --namespace test \
+  --namespace lab4 \
   --values deploy/values/gateway.yaml \
   --set-string image.repository=humanbelnik1/lab4-gateway \
   --set-string image.tag=manual-1
@@ -672,36 +674,36 @@ helm template gateway charts/service \
 
 ```bash
 helm upgrade --install cars charts/service \
-  --namespace test \
+  --namespace lab4 \
   --values deploy/values/cars.yaml \
   --set-string image.repository=humanbelnik1/lab4-cars \
   --set-string image.tag=manual-1 \
   --wait --timeout 5m
 
 helm upgrade --install rental charts/service \
-  --namespace test \
+  --namespace lab4 \
   --values deploy/values/rental.yaml \
   --set-string image.repository=humanbelnik1/lab4-rental \
   --set-string image.tag=manual-1 \
   --wait --timeout 5m
 
 helm upgrade --install payment charts/service \
-  --namespace test \
+  --namespace lab4 \
   --values deploy/values/payment.yaml \
   --set-string image.repository=humanbelnik1/lab4-payment \
   --set-string image.tag=manual-1 \
   --wait --timeout 5m
 
 helm upgrade --install gateway charts/service \
-  --namespace test \
+  --namespace lab4 \
   --values deploy/values/gateway.yaml \
   --set-string image.repository=humanbelnik1/lab4-gateway \
   --set-string image.tag=manual-1 \
   --wait --timeout 5m
 
-helm list --namespace test
-kubectl -n test get deployments,pods,svc,ingress
-kubectl -n test describe ingress gateway
+helm list --namespace lab4
+kubectl -n lab4 get deployments,pods,svc,ingress
+kubectl -n lab4 describe ingress gateway
 ```
 
 Ожидаемый результат:
@@ -731,7 +733,7 @@ curl --fail --silent --show-error \
 
 ```bash
 chmod +x scripts/test-script.sh
-./scripts/test-script.sh v3 payment test
+./scripts/test-script.sh v3 payment lab4
 ```
 
 Аргументы означают:
@@ -740,7 +742,7 @@ chmod +x scripts/test-script.sh
 | --- | --- |
 | `v3` | Набор тестов проката автомобилей |
 | `payment` | Deployment, который скрипт будет останавливать и запускать |
-| `test` | Namespace приложения |
+| `lab4` | Namespace приложения |
 
 Скрипт запускает папку `success`, затем `step1`–`step4`. На нечётных шагах он масштабирует `payment` в `0`, на чётных возвращает исходное число реплик. Тесты обращаются по `BASE_URL` через Ingress. Не меняй `payment` на произвольный сервис: сценарий v3 проверяет именно недоступность платежей.
 
@@ -776,7 +778,7 @@ kubectl -n "$NAMESPACE" get serviceaccount lab4-deployer
 kubectl -n "$NAMESPACE" get role,rolebinding
 ```
 
-`deploy/ci-rbac.yaml` даёт `lab4-deployer` права устанавливать релизы в `test`, читать pod и масштабировать Deployment для теста. Разворачивать Traefik, создавать namespace и PostgreSQL от имени CI не нужно: они уже настроены вручную. Это **Kubernetes ServiceAccount**, отдельный от сервисных аккаунтов Yandex IAM.
+`deploy/ci-rbac.yaml` даёт `lab4-deployer` права устанавливать релизы в `lab4`, читать pod и масштабировать Deployment для теста. Разворачивать Traefik, создавать namespace и PostgreSQL от имени CI не нужно: они уже настроены вручную. Это **Kubernetes ServiceAccount**, отдельный от сервисных аккаунтов Yandex IAM.
 
 ### 10.2. Создать Secret с токеном
 
@@ -919,9 +921,9 @@ git diff -- .github/workflows/classroom.yml .github/classroom/autograding.json
 
 | Место | Должно быть |
 | --- | --- |
-| `autograding.json`, поле `run` | `./scripts/test-script.sh v3 payment test` |
+| `autograding.json`, поле `run` | `./scripts/test-script.sh v3 payment lab4` |
 | Workflow, `env.VARIANT` | `v3` |
-| Workflow, `env.NAMESPACE` | `test` |
+| Workflow, `env.NAMESPACE` | `lab4` |
 | Workflow, `IMAGE_PREFIX` | `${{ vars.DOCKERHUB_USERNAME }}/lab4` |
 | Workflow, `BASE_URL` | `${{ vars.BASE_URL }}` |
 | Workflow, шаг `azure/setup-kubectl` | `version: ${{ vars.KUBECTL_VERSION }}` |
@@ -1020,7 +1022,7 @@ curl --fail --silent --show-error "$BASE_URL/manage/health"
 | Универсальный Helm chart | Один `charts/service`, различия в values |
 | Отдельные базы сервисов | `cars`, `rentals`, `payments`, разные роли и Secret |
 | GitHub Actions | Сборка, unit-тесты, Docker push, Helm deploy, облачные тесты |
-| Автопроверка варианта | `v3 payment test` в autograding и workflow |
+| Автопроверка варианта | `v3 payment lab4` в autograding и workflow |
 
 **Уточнение к старому тексту README на 4 декабря 2026 года:** GitHub официально объявил о прекращении работы Classroom с 28 августа 2026 года; существующие репозитории при этом сохранены. Поэтому обещание автоматической отметки в старом Classroom Dashboard уже не является надёжным способом сдачи. Для этой инструкции техническое подтверждение — успешный GitHub Actions workflow и его логи; способ регистрации результата в системе курса согласуется с преподавателем. Источник: [официальное объявление GitHub](https://github.com/orgs/community/discussions/205975). Запись баллов в summary существующего workflow сама по себе не отправляет оценку в стороннюю учебную систему.
 
@@ -1133,11 +1135,36 @@ curl --max-time 10 -v "$BASE_URL/manage/health"
 В ручных командах используется `--wait`: после timeout ресурсы остаются в кластере, чтобы можно было посмотреть состояние pod и events. В CI используется Helm 3 с `--atomic`, поэтому неудачная установка или обновление может откатиться и часть неготовых pod уже исчезнет. Смотри events и историю релиза:
 
 ```bash
-helm -n test history cars
-kubectl -n test get events --sort-by=.lastTimestamp
+helm -n lab4 history cars
+kubectl -n lab4 get events --sort-by=.lastTimestamp
 ```
 
 Если Helm 4 сообщает `unknown flag: --atomic`, используй ручные команды из разделов 7–8 с `--wait`. Это отдельная ошибка совместимости CLI, не проблема Kubernetes.
+
+### CI: secrets is forbidden в namespace test
+
+Если ошибка содержит `system:serviceaccount:lab4:lab4-deployer`, но заканчивается `in the namespace "test"`, значит вход в кластер выполнен, а команда направлена в другой namespace. Для приложения в `lab4` согласуй следующие значения:
+
+- `.github/workflows/classroom.yml`: `NAMESPACE: lab4`;
+- `.github/classroom/autograding.json`: `./scripts/test-script.sh v3 payment lab4`;
+- `deploy/ci-rbac.yaml`: namespace ресурсов и ServiceAccount в RoleBinding — `lab4`;
+- локальная настройка: `NAMESPACE='lab4'`.
+
+Проверь доступ из административного контекста:
+
+```bash
+kubectl auth can-i list secrets \
+  --namespace lab4 \
+  --as system:serviceaccount:lab4:lab4-deployer
+```
+
+Ожидается `yes`. Если получаешь `no`, примени существующий RBAC для приложения от имени администратора:
+
+```bash
+kubectl -n lab4 apply -f deploy/ci-rbac.yaml
+```
+
+Имя ServiceAccount в ошибке уже соответствует `lab4`, поэтому для исправления namespace в workflow новый токен не требуется. Параметр `--namespace` в команде Helm задаёт namespace независимо от значения по умолчанию в kubeconfig. Существующий `test` можно оставить до отдельной проверки его содержимого; для этой ошибки достаточно исправить конфигурацию и запустить workflow на новом коммите.
 
 ### В CI Deploy пропущен или не найдены настройки
 
