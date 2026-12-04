@@ -861,15 +861,17 @@ helm --kubeconfig .lab4/ci-kubeconfig.json list --namespace "$NAMESPACE"
 
 ### 11.1. Repository Variables
 
+В обновлённом workflow Docker Hub login `humanbelnik1`, версия kubectl `v1.35.1`, версия Helm `v3.19.5` и namespace `lab4` уже подставлены. Из repository variables используется только адрес Ingress:
+
 ```bash
-gh variable set DOCKERHUB_USERNAME --repo "$GITHUB_REPO" --body humanbelnik1
-gh variable set BASE_URL --repo "$GITHUB_REPO" --body "$BASE_URL"
-gh variable set KUBECTL_VERSION --body v1.35.1
+gh variable set BASE_URL --repo humanbelnik/lab4-template --body http://153.51.183.245:30080
 ```
 
-Для твоего кластера уже проверена версия Kubernetes `v1.35.1`, поэтому для CI здесь явно указана та же версия kubectl. Последняя команда выполняется из корня учебного репозитория: без `--repo` GitHub CLI определяет репозиторий по текущему checkout. Посмотреть версии локального клиента и API кластера можно командой `kubectl version`; `Client Version` — локальный kubectl, `Server Version` — Kubernetes в облаке. Значение `KUBECTL_VERSION` задаёт клиент, который установится в GitHub Actions.
+Это публичный IP worker и порт **Traefik**, который обрабатывает Ingress `gateway`. Прикладные сервисы сохраняют тип `ClusterIP`. Через этот адрес предыдущий полный CI-прогон прошёл успешно с исходными assertions и 20-секундным тайм-аутом Newman. Адрес NLB из раздела 7.3 можно использовать для локальной проверки.
 
-В интерфейсе GitHub это **Settings → Secrets and variables → Actions → Variables**. Существующий workflow читает `DOCKERHUB_USERNAME` и `BASE_URL` именно из `vars`, не из `secrets`. `KUBECTL_VERSION` будет подключён в следующем пункте.
+Если worker пересоздан и его публичный IP изменился, узнай новый через `kubectl get nodes -o wide` и обнови GitHub variable `BASE_URL`, сохранив порт Traefik `30080`. Дополнительный балансировщик для CI не создаётся.
+
+В интерфейсе GitHub переменная находится в **Settings → Secrets and variables → Actions → Variables**. Ранее созданные variables `DOCKERHUB_USERNAME` и `KUBECTL_VERSION` можно оставить; новая версия workflow использует подставленные значения вместо них.
 
 ### 11.2. Repository Secrets
 
@@ -891,49 +893,32 @@ gh secret list --repo "$GITHUB_REPO"
 
 Для этого нужны права управления Actions secrets/variables в учебном репозитории. Если настройки закрыты организацией, доступ должен дать владелец репозитория.
 
-### 11.3. Скорректировать существующий workflow для Yandex Cloud
+### 11.3. Структура workflow и шаг Autograding
 
-В `.github/workflows/classroom.yml` уже есть сборка Go, тесты, публикация четырёх образов, четыре Helm upgrade и запуск автопроверки. Не нужно создавать второй параллельный workflow для деплоя.
+В `.github/workflows/classroom.yml` используется один job `build` с отображаемым именем **Autograding**, как в исходном примере. Его шаги: установка инструментов, сборка и unit-тесты Go, вход в Docker Hub, сборка и публикация четырёх образов, доступ к кластеру, ожидание PostgreSQL, деплой сервисов, перезапуск Deployment, ожидание rollout, запись адреса в Postman environment, установка Newman и `education/autograding@v1`.
 
-В текущем файле зафиксирован kubectl `v1.35.1`: заменим его на версию из переменной, чтобы он соответствовал твоему кластеру. Заодно переименуем группу последовательного выполнения и увеличим ожидание установки сервиса до 5 минут:
+Вместо установки YC CLI с новым IAM-ключом используется уже настроенный Secret `KUBE_CONFIG`. Traefik и PostgreSQL установлены вручную по разделам 5–7. CI работает с приложением в `lab4`; переустановка кластерного controller через этот ServiceAccount не нужна.
 
-```bash
-python3 - <<'PY'
-from pathlib import Path
-
-path = Path('.github/workflows/classroom.yml')
-text = path.read_text()
-old = 'version: v1.35.1'
-new = 'version: ${{ vars.KUBECTL_VERSION }}'
-assert old in text or new in text, 'Найди шаг azure/setup-kubectl и замени версию вручную'
-text = text.replace(old, new)
-text = text.replace('group: lab4-cloudru-test', 'group: lab4-yandex-test')
-text = text.replace('--atomic --timeout 3m', '--atomic --timeout 5m')
-path.write_text(text)
-PY
-
-python3 -m json.tool .github/classroom/autograding.json
-bash -n scripts/test-script.sh
-git diff -- .github/workflows/classroom.yml .github/classroom/autograding.json
-```
+У `education/autograding@v1` есть особенность: тестовые процессы получают `PATH` и `HOME`, но не наследуют `KUBECONFIG` и `BASE_URL`. Поэтому шаг `Configure Kubernetes access` сохраняет kubeconfig в стандартный `~/.kube/config`, а `Set test base URL` записывает URL в `v3/postman/environment.json` перед проверкой. Коллекция запросов и assertions сохраняются. Основание: [реализация runner действия](https://github.com/education/autograding/blob/v1/src/runner.ts).
 
 Проверь согласованность:
 
 | Место | Должно быть |
 | --- | --- |
+| Job `build`, поле `name` | `Autograding` |
 | `autograding.json`, поле `run` | `./scripts/test-script.sh v3 payment lab4` |
-| Workflow, `env.VARIANT` | `v3` |
-| Workflow, `env.NAMESPACE` | `lab4` |
-| Workflow, `IMAGE_PREFIX` | `${{ vars.DOCKERHUB_USERNAME }}/lab4` |
-| Workflow, `BASE_URL` | `${{ vars.BASE_URL }}` |
-| Workflow, шаг `azure/setup-kubectl` | `version: ${{ vars.KUBECTL_VERSION }}` |
-| Ветка запуска и условие deploy | `master` и `refs/heads/master` |
+| Docker Hub login | `humanbelnik1` |
+| Префикс образов | `humanbelnik1/lab4` |
+| Тег образов | `${{ github.sha }}` |
+| Namespace деплоя и тестов | `lab4` |
+| Класс существующего Ingress | `traefik` |
+| `azure/setup-kubectl` | `version: v1.35.1` |
+| `azure/setup-helm` | `version: v3.19.5` |
+| Последний шаг | `education/autograding@v1` |
 
-В этой копии проекта `<variant>` уже заменён на `v3`, а скрипту передаются все три аргумента. Отдельно проверь, что в твоих файлах не остался буквальный `<variant>`.
+Отдельного шага ожидания `/manage/health` через curl нет. Готовность Deployment ожидается через Helm и `kubectl rollout status`, а доступ через Ingress проверяют Postman-тесты.
 
-Обычный GitHub runner `ubuntu-latest` собирает AMD64-образы, что соответствует обычному worker Yandex Cloud. Если при проверке архитектуры в разделе 6 получился другой результат, сначала настрой соответствующую платформу сборки и эмуляцию либо runner нужной архитектуры; локальная переменная `DOCKER_DEFAULT_PLATFORM` сама в GitHub Actions не переносится.
-
-На `pull_request` текущий workflow выполняет сборку и unit-тесты; деплой и облачные тесты выполняются только на `master`. Если твоя рабочая ветка называется `main`, согласованно измени оба списка `branches` и условие `refs/heads/master`, а также дальнейшие команды запуска.
+Как в предоставленном образце, у шага `Autograding` задано `continue-on-error: true`. Поэтому итоговый зелёный job сам по себе ещё не доказывает прохождение тестов: смотри результат шага и баллы `Points 10/10`. В `pull_request` выполняются сборка и unit-тесты; публикация, облачный деплой и автопроверка выполняются на `master`. Если меняешь ветку на `main`, согласованно измени оба списка `branches` и все условия `refs/heads/master`.
 
 ### 11.4. Отправить код и запустить pipeline
 
@@ -980,7 +965,7 @@ gh run watch YOUR_RUN_ID --repo "$GITHUB_REPO" --exit-status
 gh workflow run classroom.yml --repo "$GITHUB_REPO" --ref master
 ```
 
-Нужны зелёные jobs `Build and test Go services` и `Publish, deploy and test v3`. Вторая должна завершить все шаги: Docker push, Helm deploy, healthcheck через Ingress и `Run v3 autograding`. При ошибке открой лог конкретного шага:
+В Actions открой job **Autograding** и одноимённый последний шаг. Для успешной сдачи нужны пройденные тесты, сообщение `All tests passed` и баллы `Points 10/10`. При ошибке открой лог конкретного шага:
 
 ```bash
 gh run view YOUR_RUN_ID --repo "$GITHUB_REPO" --log-failed
@@ -1024,7 +1009,7 @@ curl --fail --silent --show-error "$BASE_URL/manage/health"
 | GitHub Actions | Сборка, unit-тесты, Docker push, Helm deploy, облачные тесты |
 | Автопроверка варианта | `v3 payment lab4` в autograding и workflow |
 
-**Уточнение к старому тексту README на 4 декабря 2026 года:** GitHub официально объявил о прекращении работы Classroom с 28 августа 2026 года; существующие репозитории при этом сохранены. Поэтому обещание автоматической отметки в старом Classroom Dashboard уже не является надёжным способом сдачи. Для этой инструкции техническое подтверждение — успешный GitHub Actions workflow и его логи; способ регистрации результата в системе курса согласуется с преподавателем. Источник: [официальное объявление GitHub](https://github.com/orgs/community/discussions/205975). Запись баллов в summary существующего workflow сама по себе не отправляет оценку в стороннюю учебную систему.
+**Уточнение к старому тексту README на 4 декабря 2026 года:** GitHub официально объявил о прекращении работы Classroom с 28 августа 2026 года; существующие репозитории при этом сохранены. Поэтому обещание автоматической отметки в старом Classroom Dashboard уже не является надёжным способом сдачи. Для этой инструкции техническое подтверждение — успешный GitHub Actions workflow и его логи; способ регистрации результата в системе курса согласуется с преподавателем. Источник: [официальное объявление GitHub](https://github.com/orgs/community/discussions/205975). Вывод баллов в GitHub сам по себе не подтверждает передачу оценки в учебную систему курса.
 
 ## 13. Диагностика типичных ошибок
 
@@ -1140,6 +1125,33 @@ kubectl -n lab4 get events --sort-by=.lastTimestamp
 ```
 
 Если Helm 4 сообщает `unknown flag: --atomic`, используй ручные команды из разделов 7–8 с `--wait`. Это отдельная ошибка совместимости CLI, не проблема Kubernetes.
+
+### CI: ETIMEDOUT при обращении через Ingress
+
+Тайм-аут установления внешнего соединения нужно отличать от медленного ответа API. В нашем прогоне CI завершался с `ETIMEDOUT` даже на чтении cars, которое не зависит от payment, при готовых pod и `HEALTHY` target у балансировщика. Локально исходный полный сценарий через NLB проходил успешно. Проверка того же сценария в GitHub Actions через публичный порт Traefik на worker также прошла успешно.
+
+Сравнить оба маршрута с твоего компьютера можно так:
+
+```bash
+curl --fail --silent --show-error --connect-timeout 5 --max-time 20 \
+  --output /dev/null \
+  --write-out 'NLB: HTTP=%{http_code}, connect=%{time_connect}, total=%{time_total}\n' \
+  http://89.169.149.92/manage/health
+
+curl --fail --silent --show-error --connect-timeout 5 --max-time 20 \
+  --output /dev/null \
+  --write-out 'Traefik: HTTP=%{http_code}, connect=%{time_connect}, total=%{time_total}\n' \
+  http://153.51.183.245:30080/manage/health
+```
+
+Для воспроизведения проверенной конфигурации CI:
+
+```bash
+gh variable set BASE_URL --repo humanbelnik/lab4-template \
+  --body http://153.51.183.245:30080
+```
+
+Оба маршрута ведут через Traefik и правило Ingress `gateway`. Порт `30080` не принадлежит прикладному сервису gateway. Коллекция Postman, ожидаемые HTTP-статусы и тайм-аут запроса Newman `20000` мс при исправлении не менялись. Остановка и восстановление payment по-прежнему проверяются на всех четырёх этапах.
 
 ### CI: secrets is forbidden в namespace test
 

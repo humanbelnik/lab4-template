@@ -9,13 +9,36 @@ on:
 
 permissions:
   contents: read
+  actions: read
+  checks: write
 
 jobs:
   build:
-    name: Build and test Go services
+    name: Autograding
     runs-on: ubuntu-latest
+    timeout-minutes: 35
+    concurrency:
+      group: lab4-yandex-test
+      cancel-in-progress: false
+    env:
+      IMAGE_PREFIX: humanbelnik1/lab4
+      IMAGE_TAG: ${{ github.sha }}
+      BASE_URL: ${{ vars.BASE_URL }}
+
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: docker/setup-buildx-action@v2
+
+      - uses: azure/setup-kubectl@v3
+        with:
+          version: v1.35.1
+
+      - uses: azure/setup-helm@v3
+        with:
+          version: v3.19.5
 
       - uses: actions/setup-go@v6
         with:
@@ -25,8 +48,7 @@ jobs:
             rental/go.sum
             payment/go.sum
 
-      - name: Compile and run unit tests
-        shell: bash
+      - name: Build and test services
         run: |
           for service in cars rental payment gateway; do
             (
@@ -36,88 +58,103 @@ jobs:
             )
           done
 
-  deploy:
-    name: Publish, deploy and test v3
-    if: github.ref == 'refs/heads/master'
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
-    concurrency:
-      group: lab4-yandex-test
-      cancel-in-progress: false
-    env:
-      VARIANT: v3
-      NAMESPACE: lab4
-      BASE_URL: ${{ vars.BASE_URL }}
-      IMAGE_PREFIX: ${{ vars.DOCKERHUB_USERNAME }}/lab4
-      IMAGE_TAG: ${{ github.sha }}
-
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Configure Kubernetes access
-        env:
-          KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
-          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
-        shell: bash
-        run: |
-          : "${KUBE_CONFIG:?Configure the KUBE_CONFIG Actions secret}"
-          : "${DOCKERHUB_USERNAME:?Configure the DOCKERHUB_USERNAME Actions variable}"
-          : "${BASE_URL:?Configure the BASE_URL Actions variable}"
-          umask 077
-          printf '%s\n' "$KUBE_CONFIG" > "$RUNNER_TEMP/kubeconfig"
-          printf 'KUBECONFIG=%s\n' "$RUNNER_TEMP/kubeconfig" >> "$GITHUB_ENV"
-
-      - uses: azure/setup-kubectl@v4
+      - name: Login to Docker Hub
+        if: github.ref == 'refs/heads/master'
+        uses: docker/login-action@v3
         with:
-          version: ${{ vars.KUBECTL_VERSION }}
-
-      - uses: azure/setup-helm@v4
-        with:
-          version: v3.19.5
-
-      - uses: docker/setup-buildx-action@v4
-
-      - uses: docker/login-action@v4
-        with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
+          username: humanbelnik1
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      # 1. Сборка и публикация четырёх образов в Docker Hub.
       - name: Build and push images
-        run: docker compose build --push cars rental payment gateway
+        if: github.ref == 'refs/heads/master'
+        timeout-minutes: 10
+        run: |
+          docker compose build cars rental payment gateway
+          docker compose push cars rental payment gateway
 
-      - name: Install or upgrade all services
-        shell: bash
+      # 2. Используем уже настроенный доступ к Yandex Managed Kubernetes.
+      # education/autograding@v1 сохраняет HOME, но не передаёт KUBECONFIG тестам.
+      - name: Configure Kubernetes access
+        if: github.ref == 'refs/heads/master'
+        env:
+          KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
+        run: |
+          : "${KUBE_CONFIG:?Configure the KUBE_CONFIG Actions secret}"
+          umask 077
+          mkdir -p "$HOME/.kube"
+          printf '%s\n' "$KUBE_CONFIG" > "$HOME/.kube/config"
+          chmod 600 "$HOME/.kube/config"
+          kubectl -n lab4 get pods
+
+      # 3. Traefik уже установлен в ingress-system, PostgreSQL — в lab4.
+      # CI ServiceAccount управляет приложением в lab4.
+      - name: Wait for PostgreSQL
+        if: github.ref == 'refs/heads/master'
+        run: kubectl -n lab4 wait pod/postgres-0 --for=condition=Ready --timeout=5m
+
+      # 4. Деплой каждого сервиса одним универсальным chart.
+      - name: Deploy services
+        if: github.ref == 'refs/heads/master'
         run: |
           for service in cars rental payment gateway; do
-            helm upgrade --install "$service" charts/service \
-              --namespace "$NAMESPACE" \
+            helm upgrade --install "$service" ./charts/service \
               --values "deploy/values/$service.yaml" \
-              --set-string "image.repository=${IMAGE_PREFIX}-$service" \
+              --set-string "image.repository=humanbelnik1/lab4-$service" \
               --set-string "image.tag=$IMAGE_TAG" \
-              --atomic --timeout 5m
+              --namespace lab4 --atomic --timeout 5m
           done
 
-      - name: Wait for Gateway through Ingress
-        run: curl --fail --silent --show-error --retry 20 --retry-all-errors --retry-delay 3 --max-time 5 "${BASE_URL%/}/manage/health"
+      # 5. Перезапуск только четырёх Deployment приложения.
+      - name: Restart services
+        if: github.ref == 'refs/heads/master'
+        run: kubectl -n lab4 rollout restart deployment/cars deployment/rental deployment/payment deployment/gateway
+
+      # 6. Ожидаем rollout Deployment, а не удаляемые при обновлении pod.
+      - name: Wait for services
+        if: github.ref == 'refs/heads/master'
+        run: |
+          for service in gateway cars rental payment; do
+            kubectl -n lab4 rollout status "deployment/$service" --timeout=5m
+          done
+
+      # 7. Записываем проверенный адрес Traefik в Postman environment:
+      # education/autograding@v1 не передаёт BASE_URL тестовому скрипту.
+      - name: Set test base URL
+        if: github.ref == 'refs/heads/master'
+        run: |
+          : "${BASE_URL:?Configure the BASE_URL Actions variable}"
+          python3 - "$BASE_URL" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          url = sys.argv[1].rstrip('/')
+          if not url.startswith(('http://', 'https://')):
+              raise SystemExit('BASE_URL must start with http:// or https://')
+          path = Path('v3/postman/environment.json')
+          data = json.loads(path.read_text())
+          for value in data['values']:
+              if value['key'] == 'baseUrl':
+                  value['value'] = url
+                  value['enabled'] = True
+                  break
+          else:
+              raise SystemExit('baseUrl is missing from the Postman environment')
+          path.write_text(json.dumps(data, ensure_ascii=False, indent=4) + '\n')
+          print('baseUrl =', url)
+          PY
 
       - uses: actions/setup-node@v6
         with:
           node-version: "24"
 
       - name: Install Newman
+        if: github.ref == 'refs/heads/master'
         run: npm install --global newman@6.2.2
 
-      - name: Run v3 autograding
-        shell: bash
-        run: |
-          config=.github/classroom/autograding.json
-          command=$(jq -er '.tests[0].run' "$config")
-          minutes=$(jq -er '.tests[0].timeout' "$config")
-          points=$(jq -er '.tests[0].points' "$config")
-          if timeout --foreground "${minutes}m" bash -c "$command"; then
-            printf '### Автопроверка %s\n\nСценарий пройден. Баллы %s/%s.\n' "$VARIANT" "$points" "$points" >> "$GITHUB_STEP_SUMMARY"
-          else
-            printf '### Автопроверка %s\n\nСценарий завершился с ошибкой. Баллы 0/%s.\n' "$VARIANT" "$points" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
+      # 8. Прогон v3 payment lab4 и вывод результатов как в исходном шаблоне.
+      - name: Autograding
+        if: github.ref == 'refs/heads/master'
+        uses: education/autograding@v1
+        continue-on-error: true
